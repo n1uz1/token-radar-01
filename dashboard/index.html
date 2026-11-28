@@ -1,15 +1,10 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar — pre-token protocols ranked by implied value</title>
-<link rel="stylesheet" href="app.css">
-</head>
-<body>
-<a class="skip" href="#board">Skip to the board</a>
-<main id="board" tabindex="-1" aria-busy="true"></main>
-<script src="../data.js"></script>
-<script src="app.js"></script>
-</body>
-</html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sounding • Launch radar</title><link rel="stylesheet" href="radarBoard.css"><script defer src="../data.js"></script><script defer src="radarBoard.js"></script></head>
+<body><header><a class="brand" href="#top"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M3 28 11 12l5 11 8-20 9 25M2 32h31"/></svg>Sounding</a><span class="desk">Research terminal</span><span id="seal"></span></header>
+<main id="top"><div class="title"><div><p class="eyebrow">Protocol discovery</p><h1>Launch radar<span>.</span></h1></div><a href="#universe">Explore the board ↓</a></div>
+<section class="metrics" id="metrics" aria-label="Snapshot indicators"></section>
+<div class="analysis"><section class="panel market"><div class="panel-head"><h2>Market</h2><small>Ranked universe</small></div><div class="plots"><figure><figcaption>Implied value by category</figcaption><div id="categories"></div></figure><figure><figcaption>Distribution of implied value</figcaption><div id="histogram"></div></figure></div></section>
+<section class="panel check"><div class="panel-head"><h2>Model check</h2><small>Two-fold holdout</small></div><div id="validation"></div></section></div>
+<section id="universe"><div class="panel-head"><h2>Protocol board</h2><span id="count"></span></div><div class="controls"><div class="switch"><button id="ranked" aria-pressed="true">Pre-token</button><button id="live" aria-pressed="false">Traded</button></div><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Find a protocol" aria-label="Find a protocol"></label><select id="category" aria-label="Category"></select><select id="chain" aria-label="Chain"></select><label id="watchLabel"><input id="watch" type="checkbox"> Watchlist</label><button id="reset">Reset</button></div><div class="scroll"><table><thead id="head"></thead><tbody id="body"></tbody></table></div></section>
+</main><dialog id="detail"><div id="detailBody"></div><button id="close" aria-label="Close details">×</button></dialog>
+</body></html>
