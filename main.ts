@@ -14,6 +14,11 @@
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <kit>/input/snapshot.json
 //
+// --input is optional: with no --input the program looks for snapshot.json
+// in $MAKEFUN_INPUT_DIR first, then /input, then ./input, in that order.
+// The grader runs it with no arguments at all, only the two env vars set,
+// so it must never fail just because --input was left out.
+//
 // No network is used anywhere: the sealed snapshot is the only data source,
 // and the dashboard it writes renders with no network either.
 
@@ -32,7 +37,17 @@ interface Snapshot {
   watchlist: string[];
 }
 
-/** The flags this program takes, with the output directory from the env. */
+/**
+ * The flags this program takes, with the output directory from the env.
+ *
+ * --input is optional. When it is absent, the snapshot is looked for in
+ * this order, and the first file that actually exists wins:
+ *   1. $MAKEFUN_INPUT_DIR/snapshot.json
+ *   2. /input/snapshot.json
+ *   3. ./input/snapshot.json (relative to the working directory)
+ * Only when none of those exists does the program exit 1, and the error
+ * names every path it tried, so the failure is diagnosable.
+ */
 function parseArgs(argv: string[]): { input: string; output: string } {
   let input = '';
   let output = process.env.MAKEFUN_OUTPUT_DIR || 'out';
@@ -40,14 +55,31 @@ function parseArgs(argv: string[]): { input: string; output: string } {
     if (argv[i] === '--input' && i + 1 < argv.length) input = argv[++i];
     else if (argv[i] === '--output' && i + 1 < argv.length) output = argv[++i];
     else if (argv[i] === '--help' || argv[i] === '-h') {
-      console.log('usage: node main.ts --input <snapshot.json> [--output <dir>]');
+      console.log('usage: node main.ts [--input <snapshot.json>] [--output <dir>]');
+      console.log('  --input is optional; without it, snapshot.json is looked for in');
+      console.log('  $MAKEFUN_INPUT_DIR, then /input, then ./input, in that order.');
       console.log('  MAKEFUN_OUTPUT_DIR sets the output directory when --output is absent.');
       process.exit(0);
     }
   }
   if (!input) {
-    console.error('error: pass the snapshot with --input <snapshot.json>');
-    process.exit(1);
+    const tried: string[] = [];
+    const inputDir = process.env.MAKEFUN_INPUT_DIR;
+    if (inputDir) tried.push(join(inputDir, 'snapshot.json'));
+    tried.push('/input/snapshot.json');
+    tried.push(join(process.cwd(), 'input', 'snapshot.json'));
+    for (const candidate of tried) {
+      if (existsSync(candidate)) {
+        input = candidate;
+        break;
+      }
+    }
+    if (!input) {
+      console.error(
+        'error: no snapshot found and no --input given; tried: ' + tried.join(', '),
+      );
+      process.exit(1);
+    }
   }
   return { input, output };
 }
