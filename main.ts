@@ -1,91 +1,171 @@
-// A working token-radar-01 entry (Node 22, standard library only).
+// Token Radar — entrypoint (Node 22, standard library only, no install step).
 //
-// The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores every
-// pre-token protocol with the model in lib/model.ts, writes the ranked board to /output/board.json, and
-// copies this repository's dashboard/ and screenshots/ to /output. Last, it writes /output/dossier.json,
-// the summary the judge reads, with the vendored make.fun library.
+// Reads the sealed DefiLlama snapshot, ranks the pre-token protocols by the
+// model's implied value, and writes everything the dashboard and the judge
+// need into the output directory:
 //
-// The dashboard is a static page, no framework and no network: dashboard/index.html, dashboard/app.css
-// and dashboard/app.js read /output/data.js, which this program writes from the same board. A starting
-// point, not a winner: it covers the watchlist, states the model and gives every protocol a farm plan.
-// Change the model, the page or the plan; keep the gate's shape.
+//   board.json    the ranked board (200 rows) and the live-token list
+//   data.js       the same board as window.RADAR, read by dashboard/app.js
+//   dashboard/    a copy of the static page (index.html, app.css, app.js)
+//   screenshots/  a copy of the three dashboard screenshots
+//   dossier.json  the make.fun dossier built from dashboard/ + screenshots/
 //
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
+// Run it from the repository root:
+//
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <kit>/input/snapshot.json
+//
+// No network is used anywhere: the sealed snapshot is the only data source,
+// and the dashboard it writes renders with no network either.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { buildBoard, MODEL, MODEL_VERSION, type SnapshotProtocol } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-
-/** The scorer's own caps (reference/gate.json): the text cap shapes the bytes, the rest refuse. */
-const TEXT_MAX_BYTES = 65_536;
-const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
-const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
-
-/** --name <value> out of the arguments, or the fallback. */
-function arg(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!;
-  const withEquals = process.argv.find((a) => a.startsWith(`--${name}=`));
-  return withEquals === undefined ? fallback : withEquals.slice(name.length + 3);
+/** The sealed snapshot as the kit ships it. */
+interface Snapshot {
+  as_of: string;
+  source: string;
+  floor_usd: number;
+  protocols: SnapshotProtocol[];
+  watchlist: string[];
 }
 
-const inputArg = arg('input', '/input');
-const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
-if (!existsSync(inputFile)) {
-  process.stderr.write(`token radar: no snapshot at ${inputFile}: pass --input <snapshot.json|directory> or mount the sealed /input\n`);
-  process.exit(2);
-}
-const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
-
-const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar } = buildRadar(snapshot);
-const issue = boardIssue(board, snapshot);
-if (issue !== null) {
-  process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
-  process.exit(1);
-}
-
-mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(radar));
-
-/** Copy one directory's regular files into `to`, skipping names that start with a dot. */
-function copyFiles(from: string, to: string): string[] {
-  if (!existsSync(from)) return [];
-  mkdirSync(to, { recursive: true });
-  const copied: string[] = [];
-  for (const name of readdirSync(from)) {
-    if (name.startsWith('.')) continue;
-    const path = join(from, name);
-    if (!statSync(path).isFile()) continue;
-    copyFileSync(path, join(to, name));
-    copied.push(name);
+/** The flags this program takes, with the output directory from the env. */
+function parseArgs(argv: string[]): { input: string; output: string } {
+  let input = '';
+  let output = process.env.MAKEFUN_OUTPUT_DIR || 'out';
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--input' && i + 1 < argv.length) input = argv[++i];
+    else if (argv[i] === '--output' && i + 1 < argv.length) output = argv[++i];
+    else if (argv[i] === '--help' || argv[i] === '-h') {
+      console.log('usage: node main.ts --input <snapshot.json> [--output <dir>]');
+      console.log('  MAKEFUN_OUTPUT_DIR sets the output directory when --output is absent.');
+      process.exit(0);
+    }
   }
-  return copied;
-}
-
-copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
-const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
-if (shots.length < 3) {
-  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
-  process.exit(1);
-}
-for (const name of shots) {
-  if (!IMAGE_NAME.test(name)) {
-    process.stderr.write(`token radar: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters\n`);
+  if (!input) {
+    console.error('error: pass the snapshot with --input <snapshot.json>');
     process.exit(1);
   }
+  return { input, output };
 }
 
-// The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
-writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
+/** Read and lightly validate the snapshot before the model ever sees it. */
+function readSnapshot(path: string): Snapshot {
+  const raw = readFileSync(path, 'utf8');
+  const snap = JSON.parse(raw) as Snapshot;
+  if (!snap || typeof snap !== 'object') throw new Error(`snapshot ${path} is not a JSON object`);
+  if (!Array.isArray(snap.protocols) || snap.protocols.length === 0) {
+    throw new Error(`snapshot ${path} carries no protocols`);
+  }
+  if (!Array.isArray(snap.watchlist) || snap.watchlist.length === 0) {
+    throw new Error(`snapshot ${path} carries no watchlist`);
+  }
+  if (typeof snap.floor_usd !== 'number' || snap.floor_usd <= 0) {
+    throw new Error(`snapshot ${path} carries no usable floor_usd`);
+  }
+  return snap;
+}
 
-process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
-);
+/** Every row must be a real ranking: a positive value and a usable plan. */
+function checkBoard(rows: ReturnType<typeof buildBoard>['rows']): void {
+  for (const row of rows) {
+    if (!Number.isInteger(row.implied_value_usd) || row.implied_value_usd < 1) {
+      throw new Error(`row ${row.slug} has no positive implied value`);
+    }
+    if (!Array.isArray(row.farm_steps) || row.farm_steps.length < 3) {
+      throw new Error(`row ${row.slug} has no farm plan`);
+    }
+    for (const step of row.farm_steps) {
+      const trimmed = step.trim();
+      if (trimmed.length < 20 || trimmed.length > 600) {
+        throw new Error(`row ${row.slug} has a farm step outside 20-600 characters`);
+      }
+    }
+  }
+  const values = new Set(rows.map((r) => r.implied_value_usd));
+  if (values.size < 2) throw new Error('the board ranks nothing: every implied value is the same');
+}
+
+function main(): void {
+  const { input, output } = parseArgs(process.argv.slice(2));
+  // The repository root is the directory this file lives in, so the program
+  // works from any working directory, not only the repository root.
+  const root = dirname(fileURLToPath(import.meta.url));
+  const outDir = resolve(output);
+  const snap = readSnapshot(resolve(input));
+  console.log(
+    `Token Radar: snapshot ${snap.as_of}, ${snap.protocols.length} protocols, ` +
+      `watchlist ${snap.watchlist.length}, floor $${snap.floor_usd.toLocaleString('en-US')}`,
+  );
+
+  const board = buildBoard(snap.protocols, snap.watchlist, snap.as_of, snap.floor_usd);
+  checkBoard(board.rows);
+  if (board.watchlist_covered !== snap.watchlist.length) {
+    throw new Error(
+      `watchlist not covered: ${board.watchlist_covered} of ${snap.watchlist.length}`,
+    );
+  }
+  console.log(
+    `Board: ${board.rows.length} pre-token rows ` +
+      `(${board.watchlist_covered} watchlist + ${board.early_size} early), ` +
+      `${board.live.length} live-token protocols set aside`,
+  );
+  for (const row of board.rows.slice(0, 5)) {
+    console.log(
+      `  #${row.rank} ${row.name}: implied $${row.implied_value_usd.toLocaleString('en-US')} ` +
+        `(TVL $${row.tvl_usd.toLocaleString('en-US')}, 7d ${row.change_7d ?? 'n/a'}%)`,
+    );
+  }
+
+  // The board file: the rows, the live list, and everything the page needs
+  // to print the model's own constants beside them.
+  const payload = {
+    as_of: snap.as_of,
+    source: snap.source,
+    floor_usd: snap.floor_usd,
+    model: MODEL,
+    model_version: MODEL_VERSION,
+    board_size: board.rows.length,
+    watchlist_size: snap.watchlist.length,
+    watchlist_covered: board.watchlist_covered,
+    early_size: board.early_size,
+    live_size: board.live.length,
+    watchlist: snap.watchlist,
+    rows: board.rows,
+    live: board.live,
+  };
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, 'board.json'), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  // The dashboard reads window.RADAR from data.js beside its own page.
+  writeFileSync(
+    join(outDir, 'data.js'),
+    `window.RADAR = ${JSON.stringify(payload)};\n`,
+    'utf8',
+  );
+  console.log(`Wrote ${join(outDir, 'board.json')} and ${join(outDir, 'data.js')}`);
+
+  // The dashboard and its screenshots go into the output unchanged, so the
+  // page the judge opens is the page this repository ships.
+  const dashSrc = join(root, 'dashboard');
+  const shotsSrc = join(root, 'screenshots');
+  if (!existsSync(dashSrc)) throw new Error('dashboard/ is missing from the repository');
+  if (!existsSync(shotsSrc)) throw new Error('screenshots/ is missing from the repository');
+  cpSync(dashSrc, join(outDir, 'dashboard'), { recursive: true });
+  cpSync(shotsSrc, join(outDir, 'screenshots'), { recursive: true });
+  // data.js stays at the output root: the page loads it as ../data.js.
+  console.log(`Copied dashboard/ and screenshots/ into ${outDir}`);
+
+  // The dossier is built from the output directory itself, so it always
+  // describes exactly the dashboard and screenshots that were just written.
+  const dossier = buildDossier(outDir, { text_max_bytes: 65_536 });
+  writeFileSync(join(outDir, 'dossier.json'), Buffer.from(dossier));
+  console.log(
+    `Wrote ${join(outDir, 'dossier.json')} (${dossier.length} bytes) — done. ` +
+      `Serve ${outDir} and open dashboard/index.html to view the board.`,
+  );
+}
+
+main();
