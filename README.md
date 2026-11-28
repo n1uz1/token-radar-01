@@ -33,24 +33,38 @@ protocol a concrete farm plan with costs and times.
 - **Fastest growers**: the four fastest-growing board protocols this week,
   as a second lens on the same rows.
 
-## The value model
+## The value model (v2 — fitted, held-out tested)
 
 One function scores every row from the snapshot's own figures
-(`lib/model.ts` `impliedValue`; the page's `impliedOf` is the same formula).
+(`lib/model.ts`; the page's `impliedOf` is the same formula).
 No protocol name is ever special-cased, and no row is hand-picked.
 
+The size curve is **fitted, not assumed**: OLS of log(market cap) on
+log(TVL) over the 129 traded protocols in the sealed snapshot itself
+(slope 0.5223, intercept 6.9646, in-snapshot log R² 0.1939). Each row's
+value is then:
+
 ```
-implied = round( tvl_usd x 0.25
-  x (1 + clamp(change_7d, -60, 120) / 100 x 0.5)
-  x (0.6 + min(age_days, 1095) / 1095 x 0.4) )
+implied = round( exp(fitted_a + fitted_b * ln(tvl_usd))
+  x category_multiplier x launch_odds )
 ```
 
-- **Base — TVL × 0.25**: a launch is worth a quarter of the value already locked.
-- **Growth — 7d change, clamped**: growth from −60% to +120% moves the value
-  by half its size; a shrinking protocol is marked down.
-- **Maturity — age with no token**: age since the protocol was first listed,
-  0.6 rising to 1.0 over 3 years; an unlisted age uses 365 days. A protocol
-  that has run longer with no token on record scores higher.
+- **Category multiplier**: each category's median residual (log mcap minus
+  fitted) over its traded protocols, shrunk toward 0 by n/(n+5) and clamped
+  to [−0.7, +0.7] in log space; categories with fewer than 3 traded
+  protocols get multiplier 1.
+- **Launch odds**: the traded fraction in the protocol's age bucket
+  (0–180d, 181–365d, 366–730d, 731–1095d, 1096+d, unknown), smoothed with
+  5 traded + 5 pre-token pseudo-counts per bucket and clamped to
+  [0.02, 0.95]. Older buckets launch more often in this snapshot, so they
+  score higher odds.
+- **Held-out validation** (computed at runtime from the snapshot, shown on
+  the dashboard's "Model check" strip): traded protocols are split into
+  two halves by a deterministic hash of slug; the OLS is fitted on each
+  half and tested on the other. Combined held-out median absolute log
+  error 1.2570 vs 1.5914 for the old flat TVL × 0.25 baseline, held-out
+  log R² 0.1726 vs 0.0294 — the fitted model beats the baseline on both
+  halves. All 200 rows recompute exactly from the serialized model.
 
 "Records no token" means DefiLlama records no token for the protocol — it is
 not proof that none exists. Implied value is this entry's own estimate, never
