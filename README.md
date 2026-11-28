@@ -40,9 +40,12 @@ One function scores every row from the snapshot's own figures
 No protocol name is ever special-cased, and no row is hand-picked.
 
 The size curve is **fitted, not assumed**: OLS of log(market cap) on
-log(TVL) over the 129 traded protocols in the sealed snapshot itself
-(slope 0.5223, intercept 6.9646, in-snapshot log R² 0.1939). Each row's
-value is then:
+log(TVL) over the 128 traded protocols in the sealed snapshot with a
+positive market cap (slope 0.5223, intercept 6.9646, in-snapshot log
+R² 0.1939). Of the 758 protocols, 144 record a token at all and 614
+record none; the 16 recorded market caps of $0 or less are placeholders,
+so they are left out of the fit and of the "traded" counts below. Each
+row's value is then:
 
 ```
 implied = round( exp(fitted_a + fitted_b * ln(tvl_usd))
@@ -54,10 +57,12 @@ implied = round( exp(fitted_a + fitted_b * ln(tvl_usd))
   to [−0.7, +0.7] in log space; categories with fewer than 3 traded
   protocols get multiplier 1.
 - **Launch odds**: the traded fraction in the protocol's age bucket
-  (0–180d, 181–365d, 366–730d, 731–1095d, 1096+d, unknown), smoothed with
-  5 traded + 5 pre-token pseudo-counts per bucket and clamped to
-  [0.02, 0.95]. Older buckets launch more often in this snapshot, so they
-  score higher odds.
+  (0–180d, 181–365d, 366–730d, 731–1095d, 1096+d, unknown), where
+  "traded" means a positive recorded market cap, smoothed with 5 traded
+  + 5 pre-token pseudo-counts per bucket and clamped to [0.02, 0.95].
+  Older buckets launch more often in this snapshot, so they score
+  higher odds. Protocols with no listing date sit in the "unknown"
+  bucket (odds 0.3220).
 - **Held-out validation** (computed at runtime from the snapshot, shown on
   the dashboard's "Model check" strip): traded protocols are split into
   two halves by a deterministic hash of slug; the OLS is fitted on each
@@ -74,11 +79,14 @@ a price, and nothing here predicts whether or when a token is issued.
 
 Each protocol's plan is derived from its own record — category, chains, TVL
 and age — never from a hand-written list of names (`lib/model.ts`
-`farmSteps`). Every plan has six steps, each with a cost and a time: a fresh
+`farmPlan`). Every plan has six steps, each with a cost and a time: a fresh
 wallet, the category's own action (supply, provide liquidity, bridge, stake,
-deposit margin, mint, …) with the capital the protocol's size calls for
-($50–$250), one qualifying action a week, a hold of 30–60 days, claiming only
-from a link the protocol itself publishes, and a farm log.
+deposit margin, mint, …) with the deposit the protocol's size calls for
+($100 under $100M TVL, $1,000 under $1B, $10,000 above), one qualifying
+action a week, a hold of 30–60 days, claiming only from a link the protocol
+itself publishes, and a farm log. Gas is $20 per transaction on Ethereum,
+$10 on Bitcoin, $2 elsewhere; the break-even share in the last step is the
+plan's total cost divided by the row's implied value.
 
 ## Data source
 
