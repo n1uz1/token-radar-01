@@ -1,413 +1,325 @@
-// Token Radar — the dashboard. No network, no framework.
-//
-// Reads window.RADAR (written by main.ts from board.json) and renders the
-// ranked board, the live-token tab, the fastest growers, the model check
-// and a detail drawer for every protocol. The implied value shown for a row
-// is recomputed here from the row's own figures and the serialized model
-// constants, and the drawer says whether that recomputation matches the
-// number board.json carries.
+(() => {
+  const board = document.getElementById('board');
+  const data = window.RADAR;
+  if (!data) {
+    board.textContent = 'Board data is unavailable. Open the dashboard from the generated output folder.';
+    board.setAttribute('aria-busy', 'false');
+    return;
+  }
 
-const DATA = window.RADAR;
-const ROWS = DATA.rows;
-const LIVE = DATA.live;
-const WATCHLIST = new Set(DATA.watchlist);
+  const { rows, live, model } = data;
+  const watchlist = new Set(data.watchlist);
+  const protocols = new Map([...rows, ...live].map((row) => [row.slug, row]));
+  const state = { view: 'pre', query: '', category: '', chain: '', watchOnly: false, sort: 'value' };
+  const compactUsd = new Intl.NumberFormat('en-US', {
+    style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 2,
+  });
+  const fullUsd = new Intl.NumberFormat('en-US', {
+    style: 'currency', currency: 'USD', maximumFractionDigits: 0,
+  });
+  const costUsd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+  const dayMs = 86_400_000;
 
-/** Recompute a row's implied value from its own figures, as the model says. */
-function impliedOf(row) {
-  return Math.round(row.base_value_usd * row.category_multiplier * row.launch_odds);
-}
+  function escape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[char]);
+  }
 
-function esc(text) {
-  return String(text ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
+  function money(value, formatter = compactUsd) {
+    return Number.isFinite(value) ? formatter.format(value) : '—';
+  }
 
-/** $12,542,995 -> "$12.54M"; small sums stay exact. */
-function moneyCompact(value) {
-  if (value === null || value === undefined || Number.isNaN(value)) return '—';
-  const abs = Math.abs(value);
-  if (abs >= 1e9) return `$${(value / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `$${(value / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `$${(value / 1e3).toFixed(1)}K`;
-  return `$${Math.round(value).toLocaleString('en-US')}`;
-}
+  function growth(value) {
+    if (!Number.isFinite(value)) return '—';
+    const color = value < 0 ? 'neg' : 'pos';
+    return `<span class="${color}">${value > 0 ? '+' : ''}${value.toFixed(2)}%</span>`;
+  }
 
-function moneyFull(value) {
-  if (value === null || value === undefined || Number.isNaN(value)) return '—';
-  return `$${Math.round(value).toLocaleString('en-US')}`;
-}
+  function daysOld(row) {
+    if ('age_days' in row) return row.age_days;
+    if (!row.listed_at) return null;
+    const elapsed = Date.parse(data.as_of) - Date.parse(row.listed_at);
+    return Number.isFinite(elapsed) ? Math.max(0, Math.floor(elapsed / dayMs)) : null;
+  }
 
-function signedPct(value) {
-  if (value === null || value === undefined || Number.isNaN(value)) return '—';
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
-}
+  function ageLabel(row) {
+    const days = daysOld(row);
+    if (days === null) return 'Age unknown';
+    return days < 365 ? `${days}d old` : `${(days / 365).toFixed(1)}y old`;
+  }
 
-function ageText(days) {
-  if (days === null || days === undefined) return 'unknown age';
-  if (days < 365) return `${days}d old`;
-  const years = (days / 365).toFixed(1);
-  return `${years}y old`;
-}
+  function breakEven(row) {
+    return `${(row.breakeven_share * 100).toFixed(4)}%`;
+  }
 
-const state = {
-  query: '',
-  category: 'all',
-  chain: 'all',
-  tab: 'pre',
-  watchlistOnly: false,
-  sort: 'implied',
-  selected: null,
-};
-
-const root = document.getElementById('board');
-
-function uniqueSorted(values) {
-  return [...new Set(values)].sort((a, b) => a.localeCompare(b));
-}
-
-const CATEGORIES = uniqueSorted(ROWS.map((r) => r.category));
-const CHAINS = uniqueSorted(ROWS.flatMap((r) => r.chains));
-
-function statsStrip() {
-  const totalImplied = ROWS.reduce((sum, r) => sum + r.implied_value_usd, 0);
-  const top = ROWS[0];
-  const medianTvl = ROWS.map((r) => r.tvl_usd).sort((a, b) => a - b)[Math.floor(ROWS.length / 2)];
-  return `
-    <div class="stats" role="group" aria-label="Board totals">
-      <div class="stat hot"><b>${moneyCompact(totalImplied)}</b><span>combined implied value, top ${ROWS.length}</span></div>
-      <div class="stat"><b>${moneyCompact(top.implied_value_usd)}</b><span>top row: ${esc(top.name)}</span></div>
-      <div class="stat"><b>${moneyCompact(medianTvl)}</b><span>median TVL on the board</span></div>
-      <div class="stat"><b>${DATA.watchlist_covered} / ${DATA.watchlist_size}</b><span>watchlist protocols covered</span></div>
+  function stats() {
+    const total = rows.reduce((sum, row) => sum + row.implied_value_usd, 0);
+    return `<div class="stats" role="group" aria-label="Board totals">
+      <div class="stat hot"><b>${money(total)}</b><span>Combined implied value</span></div>
+      <div class="stat"><b>${rows.length}</b><span>Ranked pre-token protocols</span></div>
+      <div class="stat"><b>${data.watchlist_covered}/${data.watchlist_size}</b><span>Watchlist coverage</span></div>
+      <div class="stat"><b>${live.length}</b><span>Live-token protocols</span></div>
     </div>`;
-}
+  }
 
-function moversSection() {
-  const growers = [...ROWS]
-    .filter((r) => typeof r.change_7d === 'number')
-    .sort((a, b) => b.change_7d - a.change_7d)
-    .slice(0, 4);
-  const cards = growers
-    .map(
-      (r) => `
-      <button class="mover" type="button" data-slug="${esc(r.slug)}">
-        <span class="mv-rank">Fastest growing · #${r.rank}</span>
-        <b>${esc(r.name)}</b>
-        <span class="${r.change_7d >= 0 ? 'pos' : 'neg'}">${signedPct(r.change_7d)} this week</span>
-      </button>`,
-    )
-    .join('');
-  return `
-    <section aria-label="Fastest growing this week">
-      <div class="movers"><p class="movers-label">Fastest growing on the board</p>${cards}</div>
+  function movers() {
+    const top = rows.filter((row) => Number.isFinite(row.change_7d))
+      .sort((a, b) => b.change_7d - a.change_7d || a.rank - b.rank)
+      .slice(0, 4);
+    if (!top.length) return '';
+    return `<section class="movers" aria-labelledby="movers-title">
+      <h2 class="movers-label" id="movers-title">Fastest growers · 7d TVL change</h2>
+      ${top.map((row) => `<button class="mover" type="button" data-protocol="${escape(row.slug)}">
+        <b>${escape(row.name)}</b>
+        ${growth(row.change_7d)}
+      </button>`).join('')}
     </section>`;
-}
+  }
 
-function controlsSection() {
-  const categoryOptions = ['<option value="all">All categories</option>']
-    .concat(CATEGORIES.map((c) => `<option value="${esc(c)}"${state.category === c ? ' selected' : ''}>${esc(c)}</option>`))
-    .join('');
-  const chainOptions = ['<option value="all">All chains</option>']
-    .concat(CHAINS.map((c) => `<option value="${esc(c)}"${state.chain === c ? ' selected' : ''}>${esc(c)}</option>`))
-    .join('');
-  return `
-    <div class="controls">
-      <div class="field">
-        <label for="q">Search</label>
-        <input id="q" type="search" placeholder="Name, category or chain" value="${esc(state.query)}" autocomplete="off">
-      </div>
-      <div class="field">
-        <label for="cat">Category</label>
-        <select id="cat">${categoryOptions}</select>
-      </div>
-      <div class="field">
-        <label for="chain">Chain</label>
-        <select id="chain">${chainOptions}</select>
-      </div>
-      <div class="field">
-        <span>List</span>
-        <div class="tabs" role="group" aria-label="Pre-token or live">
-          <button type="button" data-tab="pre" aria-pressed="${state.tab === 'pre'}">Pre-token</button>
-          <button type="button" data-tab="live" aria-pressed="${state.tab === 'live'}">Live token</button>
+  function modelCheck() {
+    const result = model.validation;
+    const metric = (value) => value.toFixed(4);
+    return `<section class="model panel" aria-labelledby="model-title">
+      <h2 id="model-title">Model check</h2>
+      ${result ? `<div class="modelgrid">
+        <div><b>Held-out median absolute log error</b>
+          ${metric(result.combined_median_abs_log_error)} fitted · ${metric(result.baseline_median_abs_log_error)} baseline
         </div>
-      </div>
-      <label class="check"><input id="wl" type="checkbox"${state.watchlistOnly ? ' checked' : ''}> Watchlist only</label>
-      <div class="field">
-        <label for="sort">Sort by</label>
-        <select id="sort">
-          <option value="implied"${state.sort === 'implied' ? ' selected' : ''}>Implied value</option>
-          <option value="tvl"${state.sort === 'tvl' ? ' selected' : ''}>TVL</option>
-          <option value="change"${state.sort === 'change' ? ' selected' : ''}>7d change</option>
-          <option value="age"${state.sort === 'age' ? ' selected' : ''}>Age</option>
-          <option value="name"${state.sort === 'name' ? ' selected' : ''}>Name</option>
-        </select>
-      </div>
-      <span class="count" id="count"></span>
-    </div>`;
-}
-
-function filteredRows() {
-  const q = state.query.trim().toLowerCase();
-  let list = state.tab === 'live' ? LIVE : ROWS;
-  if (state.tab === 'pre') {
-    if (state.watchlistOnly) list = list.filter((r) => WATCHLIST.has(r.slug));
-    if (state.category !== 'all') list = list.filter((r) => r.category === state.category);
-    if (state.chain !== 'all') list = list.filter((r) => r.chains.includes(state.chain));
-  }
-  if (q) {
-    list = list.filter((r) =>
-      [r.name, r.category, r.chains.join(' ')].join(' ').toLowerCase().includes(q),
-    );
-  }
-  const sorted = [...list];
-  const by = {
-    implied: (a, b) => (b.implied_value_usd ?? 0) - (a.implied_value_usd ?? 0),
-    tvl: (a, b) => b.tvl_usd - a.tvl_usd,
-    change: (a, b) => (b.change_7d ?? -Infinity) - (a.change_7d ?? -Infinity),
-    age: (a, b) => (a.listed_at ?? '9999').localeCompare(b.listed_at ?? '9999'),
-    name: (a, b) => a.name.localeCompare(b.name),
-  }[state.sort];
-  sorted.sort(by);
-  return sorted;
-}
-
-function tableSection(list) {
-  if (list.length === 0) {
-    return `
-      <div class="panel"><div class="empty">
-        <h2>No protocols match</h2>
-        <p>Loosen the search or clear a filter to see the board again.</p>
-        <button class="button primary" type="button" id="clear">Clear filters</button>
-      </div></div>`;
-  }
-  const live = state.tab === 'live';
-  const maxImplied = Math.max(...ROWS.map((r) => r.implied_value_usd));
-  const body = list
-    .map((r) => {
-      const valueCell = live
-        ? `<td class="num">${moneyCompact(r.mcap_usd)}</td>`
-        : `<td><span class="implied"><span class="num">${moneyCompact(r.implied_value_usd)}</span>${
-            r.rank <= 3 ? '<span class="tag pre">Top 3</span>' : ''
-          }</span>
-          <span class="bar" aria-hidden="true"><i style="width:${Math.max(2, Math.round((r.implied_value_usd / maxImplied) * 100))}%"></i></span></td>`;
-      const farmCell = live
-        ? `<td class="farmcell">Token already trades — set aside, never ranked.</td>`
-        : `<td class="farmcell"><b>${moneyFull(r.farm_cost_usd)}</b> plan cost · break-even ${(r.breakeven_share * 100).toFixed(4)}% of implied value</td>`;
-      return `
-      <tr data-slug="${esc(r.slug)}"${state.selected === r.slug ? ' data-selected="true"' : ''}${!live && r.rank <= 3 ? ' class="top3"' : ''}>
-        <td class="num">${live ? '—' : `#${r.rank}`}</td>
-        <td><span class="name"><b>${esc(r.name)}${WATCHLIST.has(r.slug) ? '<span class="tag wl">Watchlist</span>' : ''}</b>
-          <span class="sub">${esc(r.slug)} · ${ageText(r.age_days ?? null)}</span></span></td>
-        <td>${esc(r.category)}</td>
-        <td class="sub">${esc(r.chains.slice(0, 3).join(', '))}${r.chains.length > 3 ? ` +${r.chains.length - 3}` : ''}</td>
-        <td class="num">${moneyCompact(r.tvl_usd)}</td>
-        <td class="num ${typeof r.change_7d === 'number' ? (r.change_7d >= 0 ? 'pos' : 'neg') : ''}">${signedPct(r.change_7d)}</td>
-        ${valueCell}
-        ${farmCell}
-      </tr>`;
-    })
-    .join('');
-  return `
-    <div class="panel"><div class="table-wrap">
-      <table>
-        <caption>${live ? 'Protocols whose token already trades — shown with market cap, never ranked.' : 'Pre-token protocols ranked by implied value. Click a row for its model breakdown and farm plan.'}</caption>
-        <thead><tr>
-          <th scope="col">#</th><th scope="col">Protocol</th><th scope="col">Category</th>
-          <th scope="col">Chains</th><th scope="col">TVL</th><th scope="col">7d</th>
-          <th scope="col">${live ? 'Market cap' : 'Implied value'}</th><th scope="col">Farm plan</th>
-        </tr></thead>
-        <tbody>${body}</tbody>
-      </table>
-    </div></div>`;
-}
-
-function modelSection() {
-  const m = DATA.model;
-  const v = m.validation;
-  const check = v
-    ? `
-      <div><b>Held-out error (median |log|)</b>${v.combined_median_abs_log_error.toFixed(4)} fitted vs ${v.baseline_median_abs_log_error.toFixed(4)} baseline — lower is better</div>
-      <div><b>Held-out R²</b>${v.combined_r2.toFixed(4)} fitted vs ${v.baseline_r2.toFixed(4)} baseline — higher is better</div>
-      <div><b>Traded protocols tested</b>${v.n_traded} — split into two halves by slug hash, each half scored by a fit that never saw it</div>`
-    : '<div><b>Held-out check</b>not available for this snapshot</div>';
-  return `
-    <section class="panel model" aria-label="The model">
-      <h2>How the ranking is made</h2>
-      <p class="formula">implied = round( exp(${m.fitted_a.toFixed(4)} + ${m.fitted_b.toFixed(4)} × ln(TVL)) × category multiplier × launch odds )<br>
-      <b>Every row recomputes exactly from these constants</b> — the drawer shows the arithmetic for the row you open.</p>
-      <div class="modelgrid">
-        <div><b>Size curve, fitted</b>OLS of log market cap on log TVL over ${m.n_traded} traded protocols; in-sample log R² ${m.r2.toFixed(4)}</div>
-        <div><b>Category multiplier</b>Shrunk median residual per category, clamped to ±0.7 in log space; thin categories get 1</div>
-        <div><b>Launch odds</b>Traded share of the protocol's age bucket, smoothed and clamped to 0.02–0.95</div>
-        ${check}
-      </div>
-      <p class="foot">${esc(m.validation_method)}</p>
+        <div><b>Held-out log R²</b>
+          ${metric(result.combined_r2)} fitted · ${metric(result.baseline_r2)} baseline
+        </div>
+        <div><b>${result.n_traded} traded protocols</b>Two slug-hash folds · TVL × 0.25 baseline</div>
+      </div>` : '<p>Too few traded protocols for two-fold validation.</p>'}
+      <p class="formula">Implied value = fitted market cap × category multiplier × age-bucket odds</p>
+      <p class="sub">${escape(model.validation_method)}</p>
     </section>`;
-}
-
-function detailDialog() {
-  let dialog = document.querySelector('dialog.detail');
-  if (!dialog) {
-    dialog = document.createElement('dialog');
-    dialog.className = 'detail';
-    document.body.appendChild(dialog);
   }
-  return dialog;
-}
 
-function openDetail(slug) {
-  const row = ROWS.find((r) => r.slug === slug) ?? LIVE.find((r) => r.slug === slug);
-  if (!row) return;
-  state.selected = slug;
-  const dialog = detailDialog();
-  const recomputed = 'base_value_usd' in row ? impliedOf(row) : null;
-  const match =
-    recomputed === null
-      ? ''
-      : recomputed === row.implied_value_usd
-        ? `<p class="cost">Recomputed here: ${moneyFull(recomputed)} — matches board.json exactly.</p>`
-        : `<p class="cost">Recomputed here: ${moneyFull(recomputed)} — does not match board.json (${moneyFull(row.implied_value_usd)}).</p>`;
-  const equation =
-    recomputed === null
-      ? `<div class="equation">
-          <div><span>Market cap (live token)</span><b>${moneyFull(row.mcap_usd)}</b></div>
-          <div><span>TVL</span><b>${moneyFull(row.tvl_usd)}</b></div>
-        </div>`
-      : `<div class="equation">
-          <div><span>Base value · exp(${DATA.model.fitted_a.toFixed(4)} + ${DATA.model.fitted_b.toFixed(4)} × ln(TVL))</span><b>${moneyFull(row.base_value_usd)}</b></div>
-          <div><span>× Category multiplier · ${esc(row.category)}</span><b>× ${row.category_multiplier.toFixed(3)}</b></div>
-          <div><span>× Launch odds · ${esc(row.age_bucket)}</span><b>× ${row.launch_odds.toFixed(3)}</b></div>
-          <div class="total"><span>Implied value</span><b>${moneyFull(row.implied_value_usd)}</b></div>
-        </div>
-        ${match}`;
-  const steps =
-    'farm_steps' in row
-      ? `<div class="detail-section"><h3>Farm plan — ${moneyFull(row.farm_cost_usd)} before time</h3>
-          <ol class="steps">${row.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
-          <p class="note">Break-even is ${(row.breakeven_share * 100).toFixed(4)}% of the implied value. Costs use the stated assumptions, not measured fees. "Records no token" means the snapshot records no token — it is not proof that none exists, and implied value is an estimate, never a price.</p>
-        </div>`
-      : `<div class="detail-section"><h3>Live token</h3>
-          <p>This protocol already has a token trading, so it is set aside from the pre-token ranking and shown here with its market cap instead.</p>
-        </div>`;
-  dialog.innerHTML = `
-    <div class="detail-head">
+  board.innerHTML = `<div class="shell">
+    <header class="top">
+      <div class="brand"><span class="mark" aria-hidden="true">TR</span><span class="brand-name">Token Radar</span></div>
+      <div class="top-meta">
+        <span class="pill">Snapshot <b>${escape(data.as_of)}</b></span>
+        <span class="pill">Model <b>${escape(data.model_version)}</b></span>
+        <span class="pill">Watchlist floor <b>${money(data.floor_usd)}</b></span>
+      </div>
+    </header>
+    <section class="hero">
       <div>
-        <p class="kicker">${'farm_steps' in row ? `Pre-token · Rank #${row.rank}` : 'Live token'}</p>
-        <h2>${esc(row.name)}</h2>
-        <p class="sub">${esc(row.category)} · ${esc(row.chains.join(', '))} · TVL ${moneyFull(row.tvl_usd)} · 7d ${signedPct(row.change_7d)}</p>
-        <div class="chips">
-          <span class="chip">${esc(row.slug)}</span>
-          <span class="chip">${ageText(row.age_days ?? null)}</span>
-          ${WATCHLIST.has(row.slug) ? '<span class="chip">On the watchlist</span>' : ''}
-        </div>
+        <h1>Pre-token launch radar</h1>
+        <p class="lede">Explore protocols ranked by implied value and open a costed farm plan. Estimates combine traded market caps, category adjustments and token prevalence by protocol age.</p>
       </div>
-      <button class="close" type="button" data-close>Close ✕</button>
+      ${stats()}
+    </section>
+    ${movers()}
+    ${modelCheck()}
+    <div class="controls">
+      <div class="tabs" role="group" aria-label="Token status">
+        <button type="button" data-view="pre" aria-controls="results">Pre-token</button>
+        <button type="button" data-view="live" aria-controls="results">Live-token</button>
+      </div>
+      <div class="field"><label for="q">Search</label>
+        <input id="q" type="search" placeholder="Name, category or chain" autocomplete="off">
+      </div>
+      <div class="field"><label for="cat">Category</label><select id="cat"></select></div>
+      <div class="field"><label for="chain">Chain</label><select id="chain"></select></div>
+      <div class="field"><label for="sort">Sort by</label><select id="sort">
+        <option value="value">Implied value</option>
+        <option value="tvl">TVL</option>
+        <option value="change">7d TVL change</option>
+        <option value="age">Age</option>
+        <option value="name">Name</option>
+      </select></div>
+      <label class="check" id="watch-filter"><input id="wl" type="checkbox"> Watchlist only</label>
+      <span class="count" id="count" role="status"></span>
     </div>
-    <div class="detail-section"><h3>Model breakdown</h3>${equation}</div>
-    ${steps}`;
-  dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
-  dialog.addEventListener(
-    'close',
-    () => {
-      state.selected = null;
-      renderTableOnly();
-    },
-    { once: true },
-  );
-  dialog.showModal();
-  renderTableOnly();
-}
+    <div class="panel" id="results"></div>
+    <p class="foot">${escape(data.source)}</p>
+    <dialog class="detail" aria-labelledby="detail-title"></dialog>
+  </div>`;
 
-function renderTableOnly() {
-  const list = filteredRows();
-  const panel = root.querySelector('.panel');
-  if (panel) panel.outerHTML = tableSection(list);
-  const count = document.getElementById('count');
-  if (count) {
-    count.textContent =
-      state.tab === 'live'
-        ? `${list.length} of ${LIVE.length} live`
-        : `${list.length} of ${ROWS.length} pre-token`;
+  const dialog = board.querySelector('dialog');
+  const results = board.querySelector('#results');
+  const count = board.querySelector('#count');
+  const searchInput = board.querySelector('#q');
+  const categoryInput = board.querySelector('#cat');
+  const chainInput = board.querySelector('#chain');
+  const sortInput = board.querySelector('#sort');
+  const watchFilter = board.querySelector('#watch-filter');
+  const watchInput = board.querySelector('#wl');
+
+  function activeRows() {
+    return state.view === 'pre' ? rows : live;
   }
-  const clear = document.getElementById('clear');
-  if (clear) {
-    clear.addEventListener('click', () => {
-      state.query = '';
-      state.category = 'all';
-      state.chain = 'all';
-      state.watchlistOnly = false;
-      render();
+
+  function fillOptions(select, values, label, selected) {
+    const options = [...new Set(values)].sort((a, b) => a.localeCompare(b));
+    select.replaceChildren(new Option(label, ''), ...options.map((value) => new Option(value, value)));
+    select.value = options.includes(selected) ? selected : '';
+    return select.value;
+  }
+
+  function syncControls() {
+    const active = activeRows();
+    const isPre = state.view === 'pre';
+    state.category = fillOptions(categoryInput, active.map((row) => row.category), 'All categories', state.category);
+    state.chain = fillOptions(chainInput, active.flatMap((row) => row.chains), 'All chains', state.chain);
+    watchFilter.style.display = isPre ? '' : 'none';
+    watchInput.disabled = !isPre;
+    sortInput.options[0].textContent = isPre ? 'Implied value' : 'Market cap';
+    board.querySelectorAll('[data-view]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.view === state.view));
     });
   }
-}
 
-function render() {
-  root.setAttribute('aria-busy', 'false');
-  root.innerHTML = `
-    <div class="shell">
-      <header class="top">
-        <div class="brand">
-          <span class="mark" aria-hidden="true">TR</span>
-          <span class="brand-name">Token Radar<small>Pre-token protocols, ranked</small></span>
-        </div>
-        <div class="top-meta">
-          <span class="pill">Snapshot <b>${esc(DATA.as_of)}</b></span>
-          <span class="pill">Model <b>${esc(DATA.model_version)}</b></span>
-          <span class="pill">Floor <b>${moneyCompact(DATA.floor_usd)}</b></span>
-        </div>
-      </header>
-      <section class="hero">
-        <div>
-          <h1>Which pre-token protocol is worth farming next?</h1>
-          <p class="lede">Two hundred protocols with no token on record, ranked by <b>implied value</b> — what a launch would be worth if the protocol's record stayed as it is. The size curve is fitted from the traded protocols in the sealed snapshot, not assumed, and every row carries its own costed farm plan.</p>
-        </div>
-        ${statsStrip()}
-      </section>
-      ${moversSection()}
-      ${controlsSection()}
-      ${tableSection(filteredRows())}
-      ${modelSection()}
-      <p class="foot">Source: ${esc(DATA.source)}. No live data is fetched — the sealed snapshot is the only data source. "Records no token" means the snapshot records no token for the protocol; it is not proof that none exists. Implied value is this entry's own estimate, never a price, and nothing here predicts whether or when a token is issued.</p>
-    </div>`;
-  const count = document.getElementById('count');
-  if (count) {
-    count.textContent =
-      state.tab === 'live' ? `${LIVE.length} live` : `${ROWS.length} pre-token`;
+  function descending(a, b) {
+    if (a === b) return 0;
+    if (a === null) return 1;
+    if (b === null) return -1;
+    return b - a;
   }
-  document.getElementById('q').addEventListener('input', (e) => {
-    state.query = e.target.value;
-    renderTableOnly();
-  });
-  document.getElementById('cat').addEventListener('change', (e) => {
-    state.category = e.target.value;
-    renderTableOnly();
-  });
-  document.getElementById('chain').addEventListener('change', (e) => {
-    state.chain = e.target.value;
-    renderTableOnly();
-  });
-  document.getElementById('sort').addEventListener('change', (e) => {
-    state.sort = e.target.value;
-    renderTableOnly();
-  });
-  document.getElementById('wl').addEventListener('change', (e) => {
-    state.watchlistOnly = e.target.checked;
-    renderTableOnly();
-  });
-  root.querySelectorAll('[data-tab]').forEach((button) => {
-    button.addEventListener('click', () => {
-      state.tab = button.dataset.tab;
-      render();
-    });
-  });
-  root.addEventListener('click', (e) => {
-    const mover = e.target.closest('.mover');
-    const row = e.target.closest('tbody tr');
-    const slug = mover?.dataset.slug ?? row?.dataset.slug;
-    if (slug) openDetail(slug);
-  });
-}
 
-render();
+  function filteredRows() {
+    const query = state.query.trim().toLowerCase();
+    const order = {
+      value: (a, b) => descending(a.implied_value_usd ?? a.mcap_usd, b.implied_value_usd ?? b.mcap_usd),
+      tvl: (a, b) => descending(a.tvl_usd, b.tvl_usd),
+      change: (a, b) => descending(a.change_7d, b.change_7d),
+      age: (a, b) => descending(daysOld(a), daysOld(b)),
+      name: (a, b) => a.name.localeCompare(b.name),
+    }[state.sort];
+
+    return activeRows().filter((row) => {
+      if (state.view === 'pre' && state.watchOnly && !watchlist.has(row.slug)) return false;
+      if (state.category && row.category !== state.category) return false;
+      if (state.chain && !row.chains.includes(state.chain)) return false;
+      return [row.name, row.slug, row.category, ...row.chains].join(' ').toLowerCase().includes(query);
+    }).sort(order);
+  }
+
+  function tableRow(row, isPre) {
+    const chains = row.chains.slice(0, 3).join(', ');
+    const extra = row.chains.length > 3 ? ` +${row.chains.length - 3}` : '';
+    return `<tr data-slug="${escape(row.slug)}"${isPre && row.rank <= 3 ? ' class="top3"' : ''}>
+      ${isPre ? `<td class="num">#${row.rank}</td>` : ''}
+      <td><div class="name">
+        <div><button type="button" data-protocol="${escape(row.slug)}"
+          style="padding:0;border:0;background:none;text-align:left;font-weight:600">${escape(row.name)}</button>
+          ${watchlist.has(row.slug) ? '<span class="tag wl">Watchlist</span>' : ''}
+        </div>
+        <span class="sub">${escape(row.slug)} · ${ageLabel(row)}</span>
+      </div></td>
+      <td>${escape(row.category)}</td>
+      <td class="sub" title="${escape(row.chains.join(', '))}">${escape(chains)}${extra}</td>
+      <td class="num">${money(row.tvl_usd)}</td>
+      <td class="num">${growth(row.change_7d)}</td>
+      <td class="num">${money(isPre ? row.implied_value_usd : row.mcap_usd)}</td>
+      ${isPre ? `<td class="farmcell"><b>${money(row.farm_cost_usd, costUsd)}</b> · ${breakEven(row)} break-even</td>` : ''}
+    </tr>`;
+  }
+
+  function renderResults() {
+    const visible = filteredRows();
+    const isPre = state.view === 'pre';
+    const label = isPre ? 'Pre-token' : 'Live-token';
+    count.textContent = `${visible.length} of ${activeRows().length}`;
+    if (!visible.length) {
+      results.innerHTML = `<div class="empty"><h2>No protocols match</h2>
+        <button type="button" class="button" data-clear>Clear filters</button></div>`;
+      return;
+    }
+    const headers = ['Protocol', 'Category', 'Chains', 'TVL', '7d TVL change'];
+    if (isPre) headers.unshift('Rank');
+    headers.push(isPre ? 'Implied value' : 'Market cap');
+    if (isPre) headers.push('Farm plan');
+    results.innerHTML = `<div class="table-wrap"><table aria-label="${label} protocols">
+      <thead><tr>${headers.map((header) => `<th scope="col">${header}</th>`).join('')}</tr></thead>
+      <tbody>${visible.map((row) => tableRow(row, isPre)).join('')}</tbody>
+    </table></div>`;
+  }
+
+  function showDetail(slug, trigger) {
+    const row = protocols.get(slug);
+    if (!row || dialog.open) return;
+    const isPre = 'rank' in row;
+    const base = Math.exp(model.fitted_a + model.fitted_b * Math.log(row.tvl_usd));
+    const value = isPre ? Math.max(1, Math.round(base * row.category_multiplier * row.launch_odds)) : row.mcap_usd;
+    dialog.innerHTML = `<div class="detail-head">
+      <div>
+        <p class="kicker">${isPre ? `Pre-token · Rank #${row.rank}` : 'Live-token'}</p>
+        <h2 id="detail-title">${escape(row.name)}</h2>
+        <p class="sub">${escape(row.category)} · ${escape(row.chains.join(', '))} · ${ageLabel(row)}</p>
+      </div>
+      <form method="dialog"><button type="submit" class="close" autofocus>Close ×</button></form>
+    </div>
+    <section class="detail-section">
+      <h3>${isPre ? 'Model breakdown' : 'Market data'}</h3>
+      <div class="equation">
+        <div><span>TVL</span><b>${money(row.tvl_usd, fullUsd)}</b></div>
+        <div><span>7d TVL change</span><b>${growth(row.change_7d)}</b></div>
+        ${isPre ? `<div><span>Fitted market cap</span><b>${money(base, fullUsd)}</b></div>
+        <div><span>Category multiplier</span><b>× ${row.category_multiplier.toFixed(4)}</b></div>
+        <div><span>Launch odds · ${escape(row.age_bucket)}</span><b>× ${row.launch_odds.toFixed(4)}</b></div>` : ''}
+        <div class="total"><span>${isPre ? 'Implied value' : 'Market cap'}</span><b>${money(value, fullUsd)}</b></div>
+      </div>
+    </section>
+    ${isPre ? `<section class="detail-section">
+      <h3>Farm plan</h3>
+      <p class="note">${money(row.farm_cost_usd, costUsd)} before labor · ${breakEven(row)} break-even share. Costs are illustrative.</p>
+      <ol class="steps">${row.farm_steps.map((step) => `<li>${escape(step)}</li>`).join('')}</ol>
+    </section>` : ''}`;
+    const tableRow = trigger.closest('tr');
+    if (tableRow) tableRow.dataset.selected = 'true';
+    dialog.addEventListener('close', () => {
+      if (tableRow) delete tableRow.dataset.selected;
+      trigger.focus();
+    }, { once: true });
+    dialog.showModal();
+  }
+
+  searchInput.addEventListener('input', () => {
+    state.query = searchInput.value;
+    renderResults();
+  });
+
+  for (const [input, field] of [[categoryInput, 'category'], [chainInput, 'chain'], [sortInput, 'sort']]) {
+    input.addEventListener('change', () => {
+      state[field] = input.value;
+      renderResults();
+    });
+  }
+
+  watchInput.addEventListener('change', () => {
+    state.watchOnly = watchInput.checked;
+    renderResults();
+  });
+
+  board.addEventListener('click', (event) => {
+    const tab = event.target.closest('[data-view]');
+    if (tab) {
+      state.view = tab.dataset.view;
+      syncControls();
+      renderResults();
+      return;
+    }
+
+    if (event.target.closest('[data-clear]')) {
+      state.query = state.category = state.chain = '';
+      state.watchOnly = false;
+      searchInput.value = categoryInput.value = chainInput.value = '';
+      watchInput.checked = false;
+      renderResults();
+      searchInput.focus();
+      return;
+    }
+
+    const trigger = event.target.closest('[data-protocol]')
+      ?? event.target.closest('tr[data-slug]')?.querySelector('[data-protocol]');
+    if (trigger) showDetail(trigger.dataset.protocol, trigger);
+  });
+
+  syncControls();
+  renderResults();
+  board.setAttribute('aria-busy', 'false');
+})();
